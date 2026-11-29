@@ -153,3 +153,31 @@ test("fullscreen stays within terminals shorter than its fixed chrome", () => {
 
   assert.equal(state.overlay.render(80).length, 5);
 });
+
+test("mouse wheel scrolls the transcript and ignores other mouse events", () => {
+  const state = createOverlay(20);
+  const privateState = internals(state.overlay);
+  privateState.messages.setMessages(Array.from({ length: 30 }, (_, index) => ({
+    role: "user",
+    content: `message ${index}`,
+    timestamp: index,
+  })));
+  state.overlay.render(80);
+  const wheel = (wheelDelta: number) => state.overlay.handleMouse({
+    type: "wheel", button: "none", x: 1, y: 1, screenX: 1, screenY: 1,
+    width: 80, height: 20, shift: false, alt: false, ctrl: false, wheelDelta,
+  });
+
+  assert.deepEqual(wheel(-3), { handled: true, render: true });
+  assert.equal(privateState.messages.scrollOffset, 3);
+  wheel(1);
+  assert.equal(privateState.messages.scrollOffset, 2);
+  wheel(10);
+  assert.equal(privateState.messages.scrollOffset, 0);
+  wheel(-1000);
+  assert.ok(privateState.messages.scrollOffset > 0 && privateState.messages.scrollOffset < 60);
+  assert.equal(state.overlay.handleMouse({
+    type: "click", button: "left", x: 1, y: 1, screenX: 1, screenY: 1,
+    width: 80, height: 20, shift: false, alt: false, ctrl: false,
+  }), undefined);
+});

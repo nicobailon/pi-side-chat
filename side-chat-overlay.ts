@@ -12,7 +12,7 @@ import {
   type Theme,
 } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { Editor, Key, matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable, type TUI } from "@mariozechner/pi-tui";
+import { Editor, Key, matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable, type TUI, type TuiMouseEvent, type TuiMouseEventResult } from "@mariozechner/pi-tui";
 import type { FileActivityTracker } from "./file-activity-tracker.ts";
 import { forkSurgery } from "./fork-surgery.ts";
 import { getMaxMessageLines, type DisplayMode } from "./side-chat-layout.ts";
@@ -363,6 +363,14 @@ export class SideChatOverlay implements Component, Focusable {
     this.displayMode = this.displayMode === "compact" ? "fullscreen" : "compact";
     this.options.onDisplayModeChange(this.displayMode);
     this.options.tui.requestRender();
+  }
+
+  // Wheel over the overlay scrolls the transcript, focused or not, so the main view
+  // underneath does not scroll instead. Other mouse events fall through.
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type !== "wheel" || !event.wheelDelta) return undefined;
+    this.messages.scrollBy(-event.wheelDelta);
+    return { handled: true, render: true };
   }
 
   handleInput(data: string): void {
