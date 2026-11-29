@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening side chat during the main session's first request no longer drops the only user message, which made Anthropic and Claude Code bridge models reject every side-chat turn.
+- The mouse wheel over the side chat scrolls its transcript instead of the main view underneath.
+
 ## [0.4.0] - 2026-09-28
 
 ### Highlights

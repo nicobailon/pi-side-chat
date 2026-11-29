@@ -114,13 +114,19 @@ export class SideChatMessages implements Component {
     return [];
   }
 
+  /** Scroll by lines. Positive moves back toward older messages. */
+  scrollBy(lines: number) {
+    const max = Math.max(0, this.totalLines - this.maxVisibleLines);
+    this.scrollOffset = Math.max(0, Math.min(this.scrollOffset + lines, max));
+  }
+
   handleInput(data: string): boolean {
     if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.shift("up"))) {
-      this.scrollOffset = Math.min(this.scrollOffset + 5, Math.max(0, this.totalLines - this.maxVisibleLines));
+      this.scrollBy(5);
       return true;
     }
     if (matchesKey(data, Key.pageDown) || matchesKey(data, Key.shift("down"))) {
-      this.scrollOffset = Math.max(this.scrollOffset - 5, 0);
+      this.scrollBy(-5);
       return true;
     }
     return false;
