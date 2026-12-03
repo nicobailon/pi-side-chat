@@ -1,7 +1,7 @@
-import type { AgentMessage, AgentTool } from "@mariozechner/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@mariozechner/pi-coding-agent";
-import type { OverlayHandle } from "@mariozechner/pi-tui";
-import { buildSessionContext, ExtensionRunner } from "@mariozechner/pi-coding-agent";
+import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { KeyId, OverlayHandle } from "@earendil-works/pi-tui";
+import { buildSessionContext, ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,9 +17,9 @@ ExtensionRunner.prototype.getAllRegisteredTools = function () {
   return origGetAllRegisteredTools.call(this);
 };
 
-function getExtensionAgentTools(): AgentTool[] {
+function getExtensionAgentTools(): AgentTool<any>[] {
   if (!capturedRunner) return [];
-  return capturedRunner.getAllRegisteredTools().map((rt): AgentTool => {
+  return capturedRunner.getAllRegisteredTools().map((rt): AgentTool<any> => {
     const { definition } = rt;
     return {
       name: definition.name,
@@ -32,15 +32,15 @@ function getExtensionAgentTools(): AgentTool[] {
   });
 }
 
-const DEFAULT_SHORTCUT = "alt+/";
+const DEFAULT_SHORTCUT = "alt+/" as KeyId;
 const OVERLAY_BLOCKED_ERROR = "PI_SIDE_CHAT_OVERLAY_BLOCKED";
 
-function loadConfig(): { shortcut: string } {
+function loadConfig(): { shortcut: KeyId } {
   const configPath = join(dirname(fileURLToPath(import.meta.url)), "config.json");
   try {
     const config = JSON.parse(readFileSync(configPath, "utf-8"));
     const shortcut = typeof config.shortcut === "string" ? config.shortcut.trim() : "";
-    return { shortcut: shortcut || DEFAULT_SHORTCUT };
+    return { shortcut: (shortcut || DEFAULT_SHORTCUT) as KeyId };
   } catch {
     return { shortcut: DEFAULT_SHORTCUT };
   }
@@ -59,6 +59,16 @@ export default function sideChatExtension(pi: ExtensionAPI) {
       paths.forEach((p) => tracker.trackWrite(p, ctx.cwd));
     }
   });
+
+  const closeActiveOverlayForSessionChange = () => {
+    const overlay = activeOverlay;
+    if (overlay) {
+      overlay.dispose();
+    }
+    lastMessages = null;
+    activeOverlay = null;
+    overlayHandle = null;
+  };
 
   const toggleSideChat = async (ctx: ExtensionContext) => {
     if (activeOverlay) {
@@ -143,6 +153,9 @@ export default function sideChatExtension(pi: ExtensionAPI) {
       throw error;
     }
   };
+
+  pi.on("session_start", closeActiveOverlayForSessionChange);
+  pi.on("session_shutdown", closeActiveOverlayForSessionChange);
 
   pi.registerShortcut(config.shortcut, {
     description: "Toggle side chat focus (open if closed)",

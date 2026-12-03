@@ -1,20 +1,26 @@
-import { Agent, type AgentEvent, type AgentMessage, type AgentTool, type ThinkingLevel } from "@mariozechner/pi-agent-core";
-import type { Model } from "@mariozechner/pi-ai";
+import { Agent, type AgentEvent, type AgentMessage, type AgentTool, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { Model } from "@earendil-works/pi-ai";
 import {
   buildSessionContext,
   convertToLlm,
-  createCodingTools,
-  createReadOnlyTools,
+  createBashTool,
+  createEditTool,
+  createFindTool,
+  createGrepTool,
+  createLsTool,
+  createReadTool,
+  createWriteTool,
   getSelectListTheme,
   type ModelRegistry,
-  type SessionManager,
+  type SessionEntry,
   type Theme,
-} from "@mariozechner/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
-import { Editor, Key, matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable, type TUI } from "@mariozechner/pi-tui";
+  type ThemeColor,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Editor, Key, matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable, type KeyId, type TUI } from "@earendil-works/pi-tui";
 import type { FileActivityTracker } from "./file-activity-tracker.ts";
 import { SideChatMessages } from "./side-chat-messages.ts";
-import { wrapToolsWithOverlapDetection } from "./tool-wrapper.ts";
+import { extractWritePaths } from "./tool-wrapper.ts";
 
 export interface ForkContext {
   messages: AgentMessage[];
@@ -22,7 +28,12 @@ export interface ForkContext {
   systemPrompt: string;
   thinkingLevel: ThinkingLevel;
   cwd: string;
-  extensionTools: AgentTool[];
+  extensionTools: AgentTool<any>[];
+}
+
+interface SideChatSessionManager {
+  getEntries(): SessionEntry[];
+  getLeafId(): string | null;
 }
 
 interface SideChatOverlayOptions {
@@ -31,8 +42,8 @@ interface SideChatOverlayOptions {
   forkContext: ForkContext;
   tracker: FileActivityTracker;
   modelRegistry: ModelRegistry;
-  sessionManager: SessionManager;
-  shortcut: string;
+  sessionManager: SideChatSessionManager;
+  shortcut: KeyId;
   onOverlapWarning: (path: string) => Promise<boolean>;
   onUnfocus: () => void;
   onClose: (action: "close" | "refork" | "clear", messages: AgentMessage[]) => void;
@@ -49,6 +60,35 @@ Use \`peek_main({ since_fork: true })\` for activity since side chat opened.
 
 Be concise - this is for quick questions. If user wants something main is doing, suggest waiting.`;
 
+const READ_ONLY_TOOL_NAMES = ["read", "grep", "find", "ls"] as const;
+const EDIT_TOOL_NAMES = ["read", "bash", "edit", "write"] as const;
+type SideChatToolName = typeof READ_ONLY_TOOL_NAMES[number] | typeof EDIT_TOOL_NAMES[number];
+type SideChatToolMode = "full" | "read-only";
+
+function createSideChatTools(mode: SideChatToolMode, cwd: string): AgentTool<any>[] {
+  const names = mode === "read-only" ? READ_ONLY_TOOL_NAMES : EDIT_TOOL_NAMES;
+  return names.map((name) => createSideChatTool(name, cwd));
+}
+
+function createSideChatTool(name: SideChatToolName, cwd: string): AgentTool<any> {
+  switch (name) {
+    case "read":
+      return createReadTool(cwd);
+    case "grep":
+      return createGrepTool(cwd);
+    case "find":
+      return createFindTool(cwd);
+    case "ls":
+      return createLsTool(cwd);
+    case "bash":
+      return createBashTool(cwd);
+    case "edit":
+      return createEditTool(cwd);
+    case "write":
+      return createWriteTool(cwd);
+  }
+}
+
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export class SideChatOverlay implements Component, Focusable {
@@ -57,11 +97,11 @@ export class SideChatOverlay implements Component, Focusable {
   private editor: Editor;
   private isStreaming = false;
   private streamingContent = "";
-  private toolMode: "full" | "read-only" = "read-only";
+  private toolMode: SideChatToolMode = "read-only";
   private _focused = true;
   private disposed = false;
   private forkLeafId: string | null;
-  private peekMainTool: AgentTool;
+  private peekMainTool: AgentTool<any>;
   private spinnerInterval: NodeJS.Timeout | null = null;
   private spinnerFrame = 0;
 
@@ -69,9 +109,9 @@ export class SideChatOverlay implements Component, Focusable {
   set focused(v: boolean) { this._focused = v; this.editor.focused = v; }
 
   constructor(private options: SideChatOverlayOptions) {
-    const { tui, theme, forkContext, modelRegistry, sessionManager } = options;
+    const { tui, theme, forkContext, modelRegistry, sessionManager, tracker, onOverlapWarning } = options;
     const forkedMessages = JSON.parse(JSON.stringify(forkContext.messages)) as AgentMessage[];
-    const initialTools = createReadOnlyTools(forkContext.cwd);
+    const initialTools = createSideChatTools("read-only", forkContext.cwd);
 
     this.forkLeafId = sessionManager.getLeafId();
     this.peekMainTool = this.createPeekMainTool(sessionManager);
@@ -90,6 +130,18 @@ export class SideChatOverlay implements Component, Focusable {
         if (!key) throw new Error("No API key available");
         return key;
       },
+      beforeToolCall: async ({ toolCall, args }) => {
+        const paths = extractWritePaths(toolCall.name, args);
+        for (const path of paths) {
+          if (tracker.hasWritten(path, forkContext.cwd)) {
+            const proceed = await onOverlapWarning(path);
+            if (!proceed) {
+              return { block: true, reason: `Skipped: ${path} (main agent has modified it)` };
+            }
+          }
+        }
+        return undefined;
+      },
     });
 
     this.agent.subscribe((e) => this.handleAgentEvent(e));
@@ -99,7 +151,7 @@ export class SideChatOverlay implements Component, Focusable {
     this.editor.onSubmit = (text) => this.handleSubmit(text);
   }
 
-  private createPeekMainTool(sessionManager: SessionManager): AgentTool {
+  private createPeekMainTool(sessionManager: SideChatSessionManager): AgentTool<any> {
     return {
       name: "peek_main",
       label: "peek_main",
@@ -108,7 +160,8 @@ export class SideChatOverlay implements Component, Focusable {
         lines: Type.Optional(Type.Integer({ description: "Max items (default: 20)", minimum: 1, maximum: 50 })),
         since_fork: Type.Optional(Type.Boolean({ description: "Only show activity after side chat opened" })),
       }),
-      execute: async (_id, args: { lines?: number; since_fork?: boolean }) => {
+      execute: async (_id, params) => {
+        const args = params as { lines?: number; since_fork?: boolean };
         const entries = sessionManager.getEntries();
         const context = buildSessionContext(entries, sessionManager.getLeafId());
         let msgs = context.messages;
@@ -120,11 +173,11 @@ export class SideChatOverlay implements Component, Focusable {
 
         const recent = msgs.slice(-(args.lines ?? 20));
         if (!recent.length) {
-          return { content: [{ type: "text", text: args.since_fork ? "No new activity since fork." : "No recent activity." }] };
+          return { content: [{ type: "text", text: args.since_fork ? "No new activity since fork." : "No recent activity." }], details: {} };
         }
 
         const formatted = recent.map((m) => this.formatMessage(m)).filter(Boolean).join("\n\n");
-        return { content: [{ type: "text", text: `Main agent activity (${recent.length} items):\n\n${formatted}` }] };
+        return { content: [{ type: "text", text: `Main agent activity (${recent.length} items):\n\n${formatted}` }], details: {} };
       },
     };
   }
@@ -137,7 +190,7 @@ export class SideChatOverlay implements Component, Focusable {
     if (msg.role === "assistant") {
       const fullText = msg.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
       const text = fullText.slice(0, 500);
-      const tools = msg.content.filter((b) => b.type === "tool_call").map((t) => t.toolName);
+      const tools = msg.content.filter((b) => b.type === "toolCall").map((t) => t.name);
       const parts = [text && (text + (fullText.length > 500 ? "..." : "")), tools.length && `[Calling: ${tools.join(", ")}]`].filter(Boolean);
       return parts.length ? `[Assistant]: ${parts.join("\n")}` : "";
     }
@@ -226,7 +279,7 @@ export class SideChatOverlay implements Component, Focusable {
     const { theme, tracker } = this.options;
     const innerWidth = width - 4;
     const lines: string[] = [];
-    const borderColor = this._focused ? "border" : "borderMuted";
+    const borderColor: ThemeColor = this._focused ? "border" : "borderMuted";
 
     const title = "Side Chat";
     const focusHint = this._focused ? "" : " (unfocused)";
@@ -268,7 +321,7 @@ export class SideChatOverlay implements Component, Focusable {
     return lines.map((l) => visibleWidth(l) > width ? truncateToWidth(l, width) : l);
   }
 
-  private frameLine(line: string, width: number, theme: Theme, borderColor: string): string {
+  private frameLine(line: string, width: number, theme: Theme, borderColor: ThemeColor): string {
     return theme.fg(borderColor, "│ ") + truncateToWidth(line, width, "...", true) + theme.fg(borderColor, " │");
   }
 
@@ -286,11 +339,9 @@ export class SideChatOverlay implements Component, Focusable {
     if (matchesKey(data, Key.alt("n"))) { this.dispose("clear"); return; }
     if (matchesKey(data, Key.ctrl("t"))) {
       this.toolMode = this.toolMode === "full" ? "read-only" : "full";
-      const { forkContext, tracker, onOverlapWarning } = this.options;
-      const builtinTools = this.toolMode === "read-only"
-        ? createReadOnlyTools(forkContext.cwd)
-        : wrapToolsWithOverlapDetection(createCodingTools(forkContext.cwd), tracker, forkContext.cwd, onOverlapWarning);
-      this.agent.setTools([...builtinTools, ...forkContext.extensionTools, this.peekMainTool]);
+      const { forkContext } = this.options;
+      const builtinTools = createSideChatTools(this.toolMode, forkContext.cwd);
+      this.agent.state.tools = [...builtinTools, ...forkContext.extensionTools, this.peekMainTool];
       this.options.tui.requestRender();
       return;
     }

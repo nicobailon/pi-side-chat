@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Migrated the side-chat tool schema from `@sinclair/typebox` to `typebox` 1.x and moved TypeBox to a real runtime dependency for packaged installs.
+
 ## [0.1.4] - 2026-04-15
 
 - Fixed npm packaging so pi installs the extension source files correctly
